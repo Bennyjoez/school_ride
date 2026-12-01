@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 # ETA Recalculation
 # =============================================================================
 
+
 @shared_task(bind=True, max_retries=3, default_retry_delay=5)
 def recalculate_eta(self, trip_id: int, ping_id: int):
     """
@@ -25,9 +26,11 @@ def recalculate_eta(self, trip_id: int, ping_id: int):
         from apps.trips.models import Trip, GPSPing
         from apps.vehicles.models import Stop
 
-        trip = Trip.objects.select_related('route').prefetch_related(
-            'route__stops'
-        ).get(pk=trip_id)
+        trip = (
+            Trip.objects.select_related("route")
+            .prefetch_related("route__stops")
+            .get(pk=trip_id)
+        )
 
         ping = GPSPing.objects.get(pk=ping_id)
 
@@ -42,19 +45,23 @@ def recalculate_eta(self, trip_id: int, ping_id: int):
             R = 6371
             dlat = math.radians(float(lat2) - float(lat1))
             dlon = math.radians(float(lon2) - float(lon1))
-            a = (math.sin(dlat / 2) ** 2
-                 + math.cos(math.radians(float(lat1)))
-                 * math.cos(math.radians(float(lat2)))
-                 * math.sin(dlon / 2) ** 2)
+            a = (
+                math.sin(dlat / 2) ** 2
+                + math.cos(math.radians(float(lat1)))
+                * math.cos(math.radians(float(lat2)))
+                * math.sin(dlon / 2) ** 2
+            )
             return R * 2 * math.asin(math.sqrt(a))
 
         speed = max(ping.speed_kmh, 5.0)  # floor at 5 km/h to avoid divide-by-zero
         eta_map = {}
 
-        for stop in trip.route.stops.order_by('sequence'):
+        for stop in trip.route.stops.order_by("sequence"):
             dist_km = haversine_km(
-                ping.latitude, ping.longitude,
-                stop.latitude, stop.longitude,
+                ping.latitude,
+                ping.longitude,
+                stop.latitude,
+                stop.longitude,
             )
             eta_minutes = round((dist_km / speed) * 60)
             eta_map[stop.pk] = eta_minutes
@@ -68,7 +75,7 @@ def recalculate_eta(self, trip_id: int, ping_id: int):
                 notify_guardians_eta.delay(trip_id, stop_id, minutes)
 
     except Exception as exc:
-        logger.exception('recalculate_eta failed for trip %s', trip_id)
+        logger.exception("recalculate_eta failed for trip %s", trip_id)
         raise self.retry(exc=exc)
 
 
@@ -80,19 +87,22 @@ def _broadcast_eta(trip_id: int, eta_map: dict):
 
         channel_layer = get_channel_layer()
         async_to_sync(channel_layer.group_send)(
-            f'trip_{trip_id}',
+            f"trip_{trip_id}",
             {
-                'type': 'eta.update',
-                'data': {'stop_etas': eta_map},
-            }
+                "type": "eta.update",
+                "data": {"stop_etas": eta_map},
+            },
         )
     except Exception:
-        logger.warning('Could not broadcast ETA for trip %s - Channels unavailable', trip_id)
+        logger.warning(
+            "Could not broadcast ETA for trip %s - Channels unavailable", trip_id
+        )
 
 
 # =============================================================================
 # Guardian Notifications
 # =============================================================================
+
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=10)
 def notify_guardians_eta(self, trip_id: int, stop_id: int, eta_minutes: int):
@@ -111,7 +121,7 @@ def notify_guardians_eta(self, trip_id: int, stop_id: int, eta_minutes: int):
             route=trip.route,
             stop=stop,
             is_active=True,
-        ).select_related('student__guardian')
+        ).select_related("student__guardian")
 
         for assignment in assignments:
             student = assignment.student
@@ -128,12 +138,14 @@ def notify_guardians_eta(self, trip_id: int, stop_id: int, eta_minutes: int):
                 recipient=guardian,
                 trip=trip,
                 student=student,
-                event_type='eta_update',
+                event_type="eta_update",
                 message=message,
             )
 
     except Exception as exc:
-        logger.exception('notify_guardians_eta failed for trip %s stop %s', trip_id, stop_id)
+        logger.exception(
+            "notify_guardians_eta failed for trip %s stop %s", trip_id, stop_id
+        )
         raise self.retry(exc=exc)
 
 
@@ -144,12 +156,12 @@ def notify_trip_started(self, trip_id: int):
         from apps.trips.models import Trip
         from apps.students.models import StudentRoute
 
-        trip = Trip.objects.select_related('route', 'vehicle').get(pk=trip_id)
+        trip = Trip.objects.select_related("route", "vehicle").get(pk=trip_id)
 
         assignments = StudentRoute.objects.filter(
             route=trip.route,
             is_active=True,
-        ).select_related('student__guardian')
+        ).select_related("student__guardian")
 
         for assignment in assignments:
             student = assignment.student
@@ -166,12 +178,12 @@ def notify_trip_started(self, trip_id: int):
                 recipient=guardian,
                 trip=trip,
                 student=student,
-                event_type='trip_started',
+                event_type="trip_started",
                 message=message,
             )
 
     except Exception as exc:
-        logger.exception('notify_trip_started failed for trip %s', trip_id)
+        logger.exception("notify_trip_started failed for trip %s", trip_id)
         raise self.retry(exc=exc)
 
 
@@ -182,14 +194,14 @@ def notify_checkin_event(self, trip_id: int, checkin_event_id: int):
         from apps.trips.models import CheckInEvent
 
         event = CheckInEvent.objects.select_related(
-            'student__guardian', 'stop', 'trip__route'
+            "student__guardian", "stop", "trip__route"
         ).get(pk=checkin_event_id)
 
         guardian = event.student.guardian
         if not guardian:
             return
 
-        verb = 'boarded' if event.event_type == 'board' else 'alighted'
+        verb = "boarded" if event.event_type == "board" else "alighted"
         message = (
             f"{event.student.full_name} has {verb} the bus "
             f"at {event.stop.name} ({event.occurred_at:%H:%M})."
@@ -199,18 +211,19 @@ def notify_checkin_event(self, trip_id: int, checkin_event_id: int):
             recipient=guardian,
             trip=event.trip,
             student=event.student,
-            event_type=f'student_{verb}',
+            event_type=f"student_{verb}",
             message=message,
         )
 
     except Exception as exc:
-        logger.exception('notify_checkin_event failed for event %s', checkin_event_id)
+        logger.exception("notify_checkin_event failed for event %s", checkin_event_id)
         raise self.retry(exc=exc)
 
 
 # =============================================================================
 # Delivery dispatcher - routes to push / SMS / email
 # =============================================================================
+
 
 def _dispatch_notification(*, recipient, trip, student, event_type, message):
     """
@@ -228,18 +241,24 @@ def _dispatch_notification(*, recipient, trip, student, event_type, message):
             channel=channel,
             message=message,
         )
-        # Fire the right delivery task per channel
-        if channel == Notification.Channel.PUSH:
-            send_push_notification.delay(notif.pk)
-        elif channel == Notification.Channel.SMS:
-            send_sms_notification.delay(notif.pk)
-        elif channel == Notification.Channel.EMAIL:
-            send_email_notification.delay(notif.pk)
+        print(
+            f"Notification created for {recipient.email} via {channel} with ID {notif.pk}: {message}"
+        )
+
+        # TODO; uncomment the following when ready to send notifications
+        # # Fire the right delivery task per channel
+        # if channel == Notification.Channel.PUSH:
+        #     send_push_notification.delay(notif.pk)
+        # elif channel == Notification.Channel.SMS:
+        #     send_sms_notification.delay(notif.pk)
+        # elif channel == Notification.Channel.EMAIL:
+        #     send_email_notification.delay(notif.pk)
 
 
 # =============================================================================
 # Channel-specific delivery tasks
 # =============================================================================
+
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=30)
 def send_push_notification(self, notification_id: int):
@@ -247,33 +266,33 @@ def send_push_notification(self, notification_id: int):
     from apps.notifications.models import Notification
     from django.utils import timezone
 
-    notif = Notification.objects.select_related('recipient').get(pk=notification_id)
+    notif = Notification.objects.select_related("recipient").get(pk=notification_id)
 
     try:
         import requests
 
-        fcm_token = getattr(notif.recipient, 'fcm_token', None)
+        fcm_token = getattr(notif.recipient, "fcm_token", None)
         if not fcm_token:
             notif.status = Notification.Status.FAILED
-            notif.error_message = 'No FCM token on recipient.'
-            notif.save(update_fields=['status', 'error_message'])
+            notif.error_message = "No FCM token on recipient."
+            notif.save(update_fields=["status", "error_message"])
             return
 
         response = requests.post(
-            'https://fcm.googleapis.com/fcm/send',
+            "https://fcm.googleapis.com/fcm/send",
             headers={
-                'Authorization': f'key={settings.FCM_SERVER_KEY}',
-                'Content-Type': 'application/json',
+                "Authorization": f"key={settings.FCM_SERVER_KEY}",
+                "Content-Type": "application/json",
             },
             json={
-                'to': fcm_token,
-                'notification': {
-                    'title': 'SchoolFleet',
-                    'body': notif.message,
+                "to": fcm_token,
+                "notification": {
+                    "title": "SchoolFleet",
+                    "body": notif.message,
                 },
-                'data': {
-                    'event_type': notif.event_type,
-                    'trip_id': str(notif.trip_id),
+                "data": {
+                    "event_type": notif.event_type,
+                    "trip_id": str(notif.trip_id),
                 },
             },
             timeout=10,
@@ -282,14 +301,14 @@ def send_push_notification(self, notification_id: int):
         result = response.json()
 
         notif.status = Notification.Status.SENT
-        notif.external_id = result.get('results', [{}])[0].get('message_id', '')
+        notif.external_id = result.get("results", [{}])[0].get("message_id", "")
         notif.delivered_at = timezone.now()
-        notif.save(update_fields=['status', 'external_id', 'delivered_at'])
+        notif.save(update_fields=["status", "external_id", "delivered_at"])
 
     except Exception as exc:
         notif.status = Notification.Status.FAILED
         notif.error_message = str(exc)
-        notif.save(update_fields=['status', 'error_message'])
+        notif.save(update_fields=["status", "error_message"])
         raise self.retry(exc=exc)
 
 
@@ -299,16 +318,16 @@ def send_sms_notification(self, notification_id: int):
     from apps.notifications.models import Notification
     from django.utils import timezone
 
-    notif = Notification.objects.select_related('recipient').get(pk=notification_id)
+    notif = Notification.objects.select_related("recipient").get(pk=notification_id)
 
     try:
         from twilio.rest import Client
 
-        phone = getattr(notif.recipient, 'phone_number', None)
+        phone = getattr(notif.recipient, "phone_number", None)
         if not phone:
             notif.status = Notification.Status.FAILED
-            notif.error_message = 'No phone number on recipient.'
-            notif.save(update_fields=['status', 'error_message'])
+            notif.error_message = "No phone number on recipient."
+            notif.save(update_fields=["status", "error_message"])
             return
 
         client = Client(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN)
@@ -321,12 +340,12 @@ def send_sms_notification(self, notification_id: int):
         notif.status = Notification.Status.SENT
         notif.external_id = message.sid
         notif.delivered_at = timezone.now()
-        notif.save(update_fields=['status', 'external_id', 'delivered_at'])
+        notif.save(update_fields=["status", "external_id", "delivered_at"])
 
     except Exception as exc:
         notif.status = Notification.Status.FAILED
         notif.error_message = str(exc)
-        notif.save(update_fields=['status', 'error_message'])
+        notif.save(update_fields=["status", "error_message"])
         raise self.retry(exc=exc)
 
 
@@ -336,35 +355,35 @@ def send_email_notification(self, notification_id: int):
     from apps.notifications.models import Notification
     from django.utils import timezone
 
-    notif = Notification.objects.select_related('recipient').get(pk=notification_id)
+    notif = Notification.objects.select_related("recipient").get(pk=notification_id)
 
     try:
         import sendgrid
         from sendgrid.helpers.mail import Mail
 
-        email = getattr(notif.recipient, 'email', None)
+        email = getattr(notif.recipient, "email", None)
         if not email:
             notif.status = Notification.Status.FAILED
-            notif.error_message = 'No email address on recipient.'
-            notif.save(update_fields=['status', 'error_message'])
+            notif.error_message = "No email address on recipient."
+            notif.save(update_fields=["status", "error_message"])
             return
 
         sg = sendgrid.SendGridAPIClient(api_key=settings.SENDGRID_API_KEY)
         mail = Mail(
             from_email=settings.DEFAULT_FROM_EMAIL,
             to_emails=email,
-            subject='SchoolFleet Update',
+            subject="SchoolFleet Update",
             plain_text_content=notif.message,
         )
         response = sg.send(mail)
 
         notif.status = Notification.Status.SENT
-        notif.external_id = response.headers.get('X-Message-Id', '')
+        notif.external_id = response.headers.get("X-Message-Id", "")
         notif.delivered_at = timezone.now()
-        notif.save(update_fields=['status', 'external_id', 'delivered_at'])
+        notif.save(update_fields=["status", "external_id", "delivered_at"])
 
     except Exception as exc:
         notif.status = Notification.Status.FAILED
         notif.error_message = str(exc)
-        notif.save(update_fields=['status', 'error_message'])
+        notif.save(update_fields=["status", "error_message"])
         raise self.retry(exc=exc)
