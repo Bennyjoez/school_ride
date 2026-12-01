@@ -307,10 +307,10 @@ python manage.py create_default_admin
 daphne -p 8000 config.asgi:application
 
 # Terminal 2 - Celery worker
-celery -A config worker -l info
+celery -A api worker -l info
 
 # Terminal 3 - Celery beat (scheduled tasks)
-celery -A config beat -l info
+celery -A api beat -l info
 ```
 
 The API is available at `http://localhost:8000/api/`.
